@@ -162,7 +162,7 @@ entity relationships, or LLVM native lowering.
 ## Documentation
 
 [Production and security guide](docs/production.md) · [Smart auto-configuration](docs/auto-configuration.md) · [Annotated OW controllers](docs/annotated-components.md) · [Mapped transactions](docs/mapped-transactions.md) ·
-[Spring module feature matrix](docs/starters.md) · [Full Spring-inspired ecosystem architecture](docs/spring-ecosystem.md) ·
+[Issue #3 parity audit](docs/parity-audit.md) · [Spring module feature matrix](docs/starters.md) · [Full Spring-inspired ecosystem architecture](docs/spring-ecosystem.md) ·
 [Modulith architecture](docs/modules.md) ·
 [Bookstore example](examples/bookstore/README.md) ·
 [Deployment templates](docs/deployment.md) · [Redis cache](docs/redis.md) ·
