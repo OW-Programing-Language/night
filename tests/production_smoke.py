@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import http.client
 from concurrent.futures import ThreadPoolExecutor
 import statistics
 import json
@@ -111,14 +112,33 @@ def main():
                 code, prom, _ = request("/_night/prometheus", token=tokens["ADMIN"])
                 assert code == 200, (code, prom)
                 assert "night_http_requests_total" in prom, prom
+                samples = dict(line.rsplit(" ", 1) for line in prom.splitlines()
+                               if line and not line.startswith("#"))
+                latency = "night_http_request_duration_seconds"
+                assert f"# TYPE {latency} histogram" in prom, prom
+                assert int(samples[f'{latency}_bucket{{le="+Inf"}}']) == int(samples[latency + "_count"])
+                assert int(samples[latency + "_count"]) == int(samples["night_http_requests_total"]) >= 12
+                assert float(samples[latency + "_sum"]) >= 0
+                finite_counts = [int(value) for key, value in samples.items()
+                                 if key.startswith(latency + "_bucket") and '"+Inf"' not in key]
+                assert len(finite_counts) == 11 and finite_counts == sorted(finite_counts), prom
                 metrics = expect("/_night/metrics", 200, token=tokens["ADMIN"])
                 assert metrics["requests"] >= 12, metrics
                 assert metrics["access_denied"] >= 4, metrics
                 code, _, headers = request("/api/purchases", token=tokens["READER"])
                 assert {key.lower(): value for key, value in headers.items()}.get("x-content-type-options") == "nosniff", headers
-                huge = "1" * (1024 * 1024 + 1)
-                expect("/api/purchases/1", 413, token=tokens["WRITER"],
-                       method="POST", payload=huge)
+                # This path rejects the declared length before reading the body.
+                # Sending the full body can race with the server closing the socket.
+                with_headers = http.client.HTTPConnection("127.0.0.1", 8080, timeout=5)
+                try:
+                    with_headers.request("POST", "/api/purchases/1", headers={
+                        "Authorization": "Bearer " + tokens["WRITER"],
+                        "Content-Length": str(1024 * 1024 + 1),
+                    })
+                    response = with_headers.getresponse()
+                    assert response.status == 413, (response.status, response.read())
+                finally:
+                    with_headers.close()
                 # Bounded concurrency regression (not a production soak test).
                 def health_probe(_):
                     started = time.monotonic()

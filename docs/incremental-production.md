@@ -39,13 +39,27 @@ set changed: db.update_versioned("purchases", "id", "quantity", 42, 3, 0)
 - **Important:** Table and column names must originate in trusted source code/schema constants, **never** from request parameters. SQL identifiers cannot be parameter-bound. The helper rejects identifier punctuation and arbitrary order clauses; it does not implement schema authorization.
 - It is a constrained JDBC helper, **not** a general-purpose ORM or typed repository compiler. Large offsets may be inefficient; keyset pagination remains future work.
 
-## Prometheus counter exporter
+## Prometheus HTTP metrics
 
-`NightMetrics.prometheus()` generates Prometheus 0.0.4 text exposition with process-local totals for HTTP requests, 5xx responses, 401/403 responses, and aggregate request duration in seconds. This export intentionally has no unbounded labels.
+`NightMetrics.prometheus()` exposes process-local request, 5xx and 401/403 totals.
+The existing aggregate-duration counter is retained. The
+`night_http_request_duration_seconds` histogram adds cumulative buckets
+(5, 10, 25, 50, 100, 250 and 500 ms; 1, 2.5, 5 and 10 s; and `+Inf`),
+an observation count, and a sum in seconds with sub-millisecond precision.
+Only fixed bucket labels are exposed: no paths, principals, IDs or request data.
+For example, estimate the aggregate 95th percentile across Night instances:
 
-The example `NightActuator.mount()` now registers `GET /_night/prometheus`; the production example requires the `ADMIN` role. A live smoke test checks 401/403/200 authorization and counter output. The response format and integration still require successful end-to-end CI validation.
+```promql
+histogram_quantile(0.95, sum by (le) (rate(night_http_request_duration_seconds_bucket[5m])))
+```
 
-This is a basic metrics exporter, **not** OpenTelemetry tracing, histograms, exemplar support, or distributed correlation. In a real Prometheus deployment protect scraping with private networking and dedicated scrape credentials; do not make the endpoint public.
+The production example requires the `ADMIN` role for `GET /_night/prometheus`.
+Keep it private and use a dedicated scrape credential. OW's route layer emits
+generic UTF-8 plain text; if your scraper requires an explicit Prometheus
+exposition protocol, set `fallback_scrape_protocol: PrometheusText0.0.4`
+for this target or configure the reverse proxy to provide the versioned content type.
+The smoke test checks 401/403/200 authorization and histogram invariants.
+This does not provide OpenTelemetry tracing, exemplars or distributed log correlation.
 
 ## Validation status
 
