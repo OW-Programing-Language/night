@@ -285,22 +285,51 @@ jobs:
       - name: Restore RabbitMQ quorum members with original durable queue
         run: |
           set -euo pipefail
+          compose=(docker compose -p night-rmq-ha -f tests/ha/rabbitmq-three-node.yml)
+          case "$RABBIT_MINORITY_SURVIVOR" in 1|2|3) ;; *) exit 1 ;; esac
+          # Keep the original containers and their persisted queue data. A node
+          # can exit during Mnesia consistency checks while its peer is booting.
           for node in 1 2 3; do
             if [ "$node" != "$RABBIT_MINORITY_SURVIVOR" ]; then
-              docker compose -p night-rmq-ha -f tests/ha/rabbitmq-three-node.yml start "rmq-$node"
+              "${compose[@]}" start "rmq-$node"
             fi
           done
-          for port in 15672 15673 15674; do
-            ready=0
-            for attempt in $(seq 1 90); do
+          declare -A restarts=([1]=0 [2]=0 [3]=0)
+          deadline=$((SECONDS + 240))
+          while (( SECONDS < deadline )); do
+            all_ready=1
+            for node in 1 2 3; do
+              port=$((15671 + node))
               if curl -fsS --max-time 3 -u night_test:night_ci_password "http://127.0.0.1:$port/api/overview" >/dev/null 2>&1; then
-                ready=1
-                break
+                continue
               fi
-              sleep 2
+              all_ready=0
+              container="$("${compose[@]}" ps -aq "rmq-$node")"
+              test -n "$container"
+              state="$(docker inspect --format '{{.State.Status}}' "$container")"
+              if [ "$state" = exited ] || [ "$state" = dead ]; then
+                if [ "$node" = "$RABBIT_MINORITY_SURVIVOR" ]; then
+                  echo "Original surviving RabbitMQ node $node unexpectedly stopped"
+                  exit 1
+                fi
+                if (( restarts[$node] >= 3 )); then
+                  echo "RabbitMQ member $node exhausted startup retries"
+                  exit 1
+                fi
+                restarts[$node]=$((restarts[$node] + 1))
+                echo "Restarting failed RabbitMQ member $node (retry ${restarts[$node]}/3)"
+                "${compose[@]}" start "rmq-$node"
+              fi
             done
-            test "$ready" -eq 1
+            # A responding HTTP endpoint alone is not proof of cluster recovery.
+            if [ "$all_ready" = 1 ] && curl -fsS --max-time 3 -u night_test:night_ci_password "http://127.0.0.1:15672/api/nodes" | jq -e '([.[] | select(.running == true) | .name] | sort) == ["rabbit@rmq-1", "rabbit@rmq-2", "rabbit@rmq-3"]' >/dev/null; then
+              echo "All three original RabbitMQ members are running"
+              exit 0
+            fi
+            sleep 2
           done
+          echo "RabbitMQ cluster did not recover within 240 seconds"
+          exit 1
       - name: Verify RabbitMQ restored majority, confirmed write and inbox integrity
         run: timeout 110s mvn -B -f platform/pom.xml -Dtest=NightRabbitQuorumFailoverTest -Dnight.ha.phase=healed test
       - name: RabbitMQ cluster logs on failure
